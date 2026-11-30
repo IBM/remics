@@ -40,8 +40,10 @@ def split_df(df, pheno):
                                         stratify = pheno, 
                                         test_size=0.3
                                         )
-    x_tr = StandardScaler().fit_transform(x_tr)
-    x_te = StandardScaler().fit_transform(x_te)
+    # scale the test set with the training-set scaler (v0.1 fit a separate scaler on test)
+    scaler = StandardScaler().fit(x_tr)
+    x_tr = scaler.transform(x_tr)
+    x_te = scaler.transform(x_te)
     
     return x_tr, x_te, y_tr, y_te
 
@@ -126,18 +128,18 @@ def get_prediction(df,
                 multi_class=False):
     scaler = StandardScaler()
     if cross_val == True: 
+        # nested CV: scaling and hyper-parameter search happen inside each training fold
+        # (v0.1 tuned on all data, then cross-validated -> optimistic estimates)
+        from sklearn.pipeline import Pipeline
+        from sklearn.model_selection import StratifiedKFold
         res={}
-        model = LR()
-        model, best_params = fit_model(df, y)
-        X = scaler.fit_transform(df)
-        model.set_params(**best_params)
-        y_pred = cross_val_predict(model,
-                                X, 
-                                y,
-                                cv=5,
-                                method='predict_proba',
-                                n_jobs=-1
-                                )
+        y = np.asarray(y)
+        y_pred = np.zeros((len(y), 2))
+        X = np.asarray(df, dtype=float)
+        for tr, te in StratifiedKFold(5, shuffle=True, random_state=0).split(X, y):
+            sc = StandardScaler().fit(X[tr])
+            mdl, _ = fit_model(sc.transform(X[tr]), y[tr])
+            y_pred[te] = mdl.predict_proba(sc.transform(X[te]))
         
         res['confusion matrix'] = confusion_matrix(y,y_pred[:,1] >= 0.5)
         res['f1'] = f1_score(y,y_pred[:,1] >= 0.5,average='weighted')
@@ -207,8 +209,9 @@ def resDF(lRes):
     res = pd.DataFrame(np.exp(lRes.params), columns = ['OR'])
     
     #ci_vec = [x for sublist in lRes.conf_int() for x in sublist]
-    res['95CI-'] = np.exp(lRes.conf_int()[:,0])
-    res['95CI+'] = np.exp(lRes.conf_int()[:,1])
+    ci = np.asarray(lRes.conf_int())
+    res['95CI-'] = np.exp(ci[:,0])
+    res['95CI+'] = np.exp(ci[:,1])
     res['P-val'] = lRes.pvalues
     
     return '%s(%s):'%(lRes.model.endog_names, ', '.join(lRes.model.exog_names)), res
@@ -273,7 +276,7 @@ def get_cures_old(df,
     res = accuracy_stats(x_te, y_te, y_pred, model, multi_class)
     
     if verbose == 1:
-        print_scores(model, res, multi_class)
+        print_scores(res, multi_class)
 
     logreg = LR()
     logreg.set_params(**best_params)
@@ -323,7 +326,7 @@ def get_cures_old(df,
         if verbose == 1:
             print("CuReS prediction statistics")
             print("**************************************")
-            print_scores(cures_model, cures_res)
+            print_scores(final_res)
 
         if verbose == 1: 
             print("\n**************************************")
@@ -331,7 +334,7 @@ def get_cures_old(df,
             print("**************************************")
 
     
-        logreg = fit_logit(cures, y_te)
+        logreg = fit_logit(cures, pheno)
         mdl, res_df = resDF(logreg)
         
     if get_distance:
@@ -356,7 +359,7 @@ def assoc_cures(df,
     
     cures = np.matmul(x_te, coefs_.T)
     
-    logreg = fit_glm(cures, y_te)
+    logreg = fit_logit(cures, y_te)
     mdl, res_df = resDF(logreg)
     
     return cures, res_df
