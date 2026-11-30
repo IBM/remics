@@ -125,12 +125,13 @@ end
 x = npzread(ARGS[1]*"julia_dat.npy")
 
 order = ARGS[2]
+n_iter = length(ARGS) >= 3 ? parse(Int, ARGS[3]) : 50
 
 ## RUN CUMULANTS
 res = run_cumulants(x, order)
 
 ## RUN PERMUTATIONS 
-n = size(res)[1]; m = 50;
+n = size(res)[1]; m = n_iter;
 dat_perms = rand(n,m);
 
 @threads for i in 1:m
@@ -143,7 +144,7 @@ mean_by_rows = mean(dat_perms, dims=2)
 std_by_rows = std(dat_perms, dims=2)
 std_by_rows[std_by_rows .< 1e-12] .= 0
 z = res - mean_by_rows
-z = ifelse.(denominator .== 0.0, 0.0, z ./ std_by_rows)
+z = ifelse.(std_by_rows .== 0.0, 0.0, z ./ std_by_rows)
 z = ifelse.(isinf.(z), 0.0, z)
 
 ## WRITE TO OUTPUT

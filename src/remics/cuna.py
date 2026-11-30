@@ -19,391 +19,180 @@ from operator import itemgetter
 
 import networkx as nx
 from networkx.algorithms import community
-from netgraph import Graph
 import os, time
 
 
-def count_list(lst, x):
-    
-    """
-    Compute sum of an elements if it appears in the list
-    """
-    return sum(x in item for item in lst)
-def count_two_list(lst,t):
-    
-    """
-    Compute number of otimes two elements occur together in a list
-    """
-    ct = 0
-    for k in range(0,len(lst)):
-        if (t[0] in lst[k]) & (t[1] in lst[k]):
-            ct = ct + 1
-    return ct
+def _incidence(groups):
+    nodes = sorted({f for g in groups for f in g})
+    pos = {v: i for i, v in enumerate(nodes)}
+    M = np.zeros((len(groups), len(nodes)), dtype=np.int32)
+    for r, g in enumerate(groups):
+        M[r, [pos[f] for f in g]] = 1
+    return nodes, M
 
 
-def get_network(rdscr_df, plot_flag, pvalues, community_flag=1, verbose=0):
-    
+def _sig_pairs(groups, fisher_p):
+    """Pairs of features co-occurring in significant groups more often than expected.
+    One-sided Fisher exact test (hypergeometric upper tail) on the 2x2 table of
+    groups containing a / b; v0.1 used a two-sided test, which also linked pairs that
+    avoid each other."""
+    nodes, M = _incidence(groups)
+    G = len(groups)
+    C = M.T @ M                      # co-occurrence counts
+    deg = np.diag(C).copy()
+    iu = np.triu_indices(len(nodes), 1)
+    nab = C[iu]
+    ok = nab > 0
+    a, b, nab = iu[0][ok], iu[1][ok], nab[ok]
+    pv = stats.hypergeom.sf(nab - 1, G, deg[a], deg[b])
+    keep = pv < fisher_p
+    return pd.DataFrame({'v1': np.array(nodes)[a[keep]], 'v2': np.array(nodes)[b[keep]],
+                         'pval': pv[keep], 'count': nab[keep]})
+
+
+def get_network(rdscr_df, plot_flag, pvalues, community_flag=1, verbose=0,
+                z_min=3, p_col='P', fisher_p=1e-2, stable='all', out_file=None):
     """
-    Compute the network interactions from the cumulants. 
+    Compute the network interactions from the cumulants.
 
     Parameters:
-    
     -----------
     rdscr_df:
-        Dataframe containing output from cumulants.py with redescription groups in rows and their respective 
-        residuals, mean, standard deviation, p-value and z-scores in columns. 
-
+        Output of cumulants.get_cumulants with reset_index(): first column = group
+        ('a&b&c'), plus Z and the column named by p_col.
     plot_flag:
-        A flag when set plotting the network is performed using the networkx library. 
-        Usually set to 0 as we would like to draw the network in Cytoscape. 
-
+        Plot the network with networkx (saved to CuNA_Network.png).
     pvalues:
-        A list containing p-value cutoffs to be used. The code will compute stable interaction for each p-value 
-        and retain all interactions which survives these cutoffs. 
-
-    community_flag: 
-        A flag when set, CuNA computes the greedy communities from the network
-       
+        P-value cutoffs.  At each cutoff the groups with |Z| > z_min and p_col < cutoff are
+        collected and feature pairs that co-occur significantly (one-sided Fisher p < fisher_p)
+        become edges, weighted by the number of groups containing both.
+    community_flag:
+        Compute greedy-modularity communities.
     verbose:
-        verbose flag for intermediate output to stdout
-
+        Print intermediate output.
+    z_min:
+        |Z| threshold (v0.1 hard-coded 3).
+    p_col:
+        Column used for the cutoffs ('P' as in v0.1, or 'Q' for BH q-values).
+    stable:
+        'all' keeps edges present at every cutoff (the documented behaviour; v0.1 code took
+        the union); 'any' keeps the union.
+    out_file:
+        Optional CSV path for the edge list (v0.1 always wrote final_network.csv to the cwd).
 
     Returns:
-
     -----------
-
-    graph_interactions: 
-        A dataframe which can be ingested by any network producing tool such as networkx or Cytoscape.
-
-    nodes:
-        List of nodes (or vertices) of the network 
-
-    comm_df:
-        A dataframe with communities. 
-        This might contain None in the fields as each community has its own size.
-       
-    node_rank_df: 
-        A dataframe with nodes and their respective ranks in the graph G
-        
+    graph_interactions, nodes, comm_df, node_rank_df
     """
-    if verbose == 1:
-        print("\n Reading " + str(rdscr_df.shape[0]) + " cumulants \n")
-        print(rdscr_df)
-    
-    #rdscr_df.reset_index(inplace=True)
-    rdscr_df.dropna(inplace=True)
-    appended_df = []
-    #iterate over each p-value threshold
+    df = rdscr_df.dropna().copy()
+    key = df.columns[0]
+    per_cut = []
     for p_i in pvalues:
-
+        filt = df.loc[(df['Z'].astype(float).abs() > z_min) & (df[p_col].astype(float) < p_i)]
+        groups = [g.split('&') for g in filt[key] if '&' in g]
         if verbose == 1:
-            print("---- P-VALUE :"+str(p_i)+" -----")
-        #filter cumulants with z-score = 3 and user-defined p-values
-        filt_cumulants_df = rdscr_df.loc[(abs(rdscr_df['Z'].astype(float)) > 3) & (rdscr_df['P'].astype(float) < p_i)]
+            print(f'---- cutoff {p_i}: {len(groups)} significant groups')
+        if not groups:
+            per_cut.append(pd.DataFrame(columns=['v1', 'v2', 'pval', 'count']))
+            continue
+        e = _sig_pairs(groups, fisher_p)
         if verbose == 1:
-            print("Significant clusters: " + str(filt_cumulants_df.shape[0]))
-        verts = list(filt_cumulants_df[filt_cumulants_df.columns[0]])
-        #print(filt_cumulants_df.head())
-        #get list of all unique combinations
-        res = []
+            print(f'     {len(e)} interactions among {len(set(e.v1) | set(e.v2))} features')
+        per_cut.append(e)
 
-        for i in range(0,len(verts)):
-            
-            a = verts[i].split('&')
-            res.append(a)
-
-        flatres = [i for sublist in res for i in sublist]
-        num_nodes = len(set(flatres))
-        if verbose == 1:
-            print("\n Number of features: ", num_nodes)
-        allcomb = list(combinations(set(flatres),2))
-
-        sig_pairs = []
-        #generate p-value for each pair
-        for i in range(0, len(allcomb)):
-            a = allcomb[i][0]
-            b = allcomb[i][1]
-            n_ab = count_two_list(res,allcomb[i])
-            #print(str(a) + "---" + str(b) + " : " + str(n_ab))
-            
-            n_axb = count_list(res, a) - n_ab
-            n_xab = count_list(res, b) - n_ab
-            n_xaxb = len(res) - n_ab - n_xab - n_axb
-            C = [[n_axb, n_ab], [n_xaxb,n_xab]]
-            oddsratio, pval = stats.fisher_exact(C)
-            if pval < 1e-2:
-                sig_pairs.append((a,b,pval))
-
-        df_sigpairs = pd.DataFrame(sig_pairs, columns=["v1","v2","pval"])
-
-        cols = ["v1","v2"]
-        res = []
-        for i in range(0,len(verts)):
-            a = verts[i].split('&')
-            if len(a) == 1:
-                tmp = [verts[i],verts[i]]
-                d = dict(zip(cols,tmp))
-            else:
-                tmp = list(combinations(a,2))
-                d = [dict(zip(cols,i)) for i in tmp]
-                res.append(pd.DataFrame(d))
-
-        df = pd.concat(res,names=cols)
-
-        #get each pair of interactions
-        interactions = pd.DataFrame(df.groupby(df.columns.tolist(),as_index=False).size())
-        #print(interactions)
-        interactions.columns = ["v1","v2","count"]
-
-        #merge count and pvalue dataframes
-        p1 = pd.merge(df_sigpairs, interactions, on=['v1','v2'])
-        interactions.columns = ["v2","v1","count"]
-        p2 = pd.merge(df_sigpairs, interactions, on=['v1','v2'])
-
-        p1p2 = pd.concat([p1, p2], ignore_index=True)
-        sorted_pval = p1p2.sort_values(by="pval", ascending=True)
-
-        if verbose == 1:
-            print("\n Number of interactions: ", sorted_pval.shape[0])
-        nodes = pd.unique(sorted_pval[['v1','v2']].values.ravel('K'))
-        if verbose == 1:
-            print("\n Number of unique nodes: ", len(nodes))
-
-        appended_df.append(sorted_pval)
-
-    final_df = pd.concat(appended_df)
-
-    final_df.to_csv('final_network.csv')
-    final_df['edge_pair'] = final_df[['v1','v2']].apply(lambda row:tuple(sorted(row)), axis=1)
-    duplicates = final_df[final_df.duplicated(subset='edge_pair')]
-    no_dup_df = final_df.drop_duplicates(subset='edge_pair')
-    if verbose == 1: 
-        print("There were " + str(duplicates.shape[0]) + " duplicate edges")
-
-    #print("\n ====== STABLE INTERACTIONS ====== \n")
-    #sort by count and extract stable interactions
-    s = no_dup_df.groupby(by=['v1','v2']).count()
-   
-    #get robust interactions which appeared through all of the lists
-    df1 = pd.DataFrame(s.index.tolist(), columns=list(['v1','v2']))
-
-    #merge and get relevant counts
-    df_ct = pd.merge(no_dup_df, df1, on=['v1','v2'], how='inner')
-    
-    #get stable interactions by dropping duplicates
-    stable_interactions = df_ct.sort_values('count', ascending=False).drop_duplicates(['v1','v2']).sort_index()
+    if out_file is not None:
+        pd.concat([e.assign(cutoff=c) for e, c in zip(per_cut, pvalues)]).to_csv(out_file)
+    ekey = lambda e: set(zip(e.v1, e.v2))
+    if stable == 'all':
+        keep = set.intersection(*[ekey(e) for e in per_cut]) if per_cut else set()
+    else:
+        keep = set.union(*[ekey(e) for e in per_cut]) if per_cut else set()
+    # weight = count at the strictest cutoff where the edge is present
+    strict = pd.concat(per_cut[::-1]).drop_duplicates(['v1', 'v2'])
+    graph_interactions = strict[[k in keep for k in zip(strict.v1, strict.v2)]].reset_index(drop=True)
+    nodes = pd.unique(graph_interactions[['v1', 'v2']].values.ravel('K'))
     if verbose == 1:
-        print(stable_interactions)
+        print(f'stable network: {len(graph_interactions)} edges, {len(nodes)} nodes')
 
-    #iterate over a list of thresholds and retain the minimum cutoff with all nodes
-    
-    # num_nodes = len(pd.unique(stable_interactions[['v1','v2']].values.ravel('K')))
-    
-    # tmp_stable_interactions = stable_interactions.copy()
-    # tmp_stable_interactions['count_decile'] = pd.qcut(tmp_stable_interactions['count'], 
-    #                                                   10, 
-    #                                                   labels=False, 
-    #                                                   duplicates='drop')
-    # # tmp_num_nodes = num_nodes
-    # for deciles in range(0,10):
-    #     if tmp_num_nodes == num_nodes:
-    #         tmpg = tmp_stable_interactions[tmp_stable_interactions['count_decile'] > deciles]
-    #         tmp_num_nodes = len(pd.unique(tmpg[['v1','v2']].values.ravel('K')))
-    
-        
-    #cutoff = np.linspace(0.9,0.1,12)
-    # tmp_num_nodes = num_nodes
-    # while tmp_num_nodes == num_nodes:
-    #     min_idx = tmp_stable_interactions['count'].idxmin()
-    #     tmp_stable_interactions.drop(min_idx, inplace=True)
-    #     tmp_num_nodes = len(pd.unique(tmp_stable_interactions[['v1','v2']].values.ravel('K')))
-
-    #print("Removed " + str(stable_interactions.shape[0] - tmpg.shape[0]) + " edges")
-    #graph_interactions = tmpg.copy()
-   
-    graph_interactions = stable_interactions.copy()
-    
-    G = nx.Graph()
     G = nx.from_pandas_edgelist(graph_interactions, 'v1', 'v2', edge_attr='count')
-    
-    if plot_flag == 1:
-        draw_network(graph_interactions)
-   
+    if plot_flag == 1 and len(G):
+        draw_network(G)
     comm_df = pd.DataFrame()
-    if community_flag == 1:
-        #obtain communities
+    if community_flag == 1 and len(G):
         comm_df = get_communities(G, verbose)
-
-    #obtain node rank
-    node_rank_df = rank_nodes(G, nodes,verbose)
-
+    node_rank_df = rank_nodes(G, list(G.nodes), verbose) if len(G) else pd.DataFrame(columns=['Node', 'Score'])
     return graph_interactions, nodes, comm_df, node_rank_df
 
-def draw_network(edge_df):
-    """
-    Plot the networkx graph with edge size corresponding the count (weight). 
 
-    Parameters:
-    
-    -----------
+def draw_network(G, out_file="CuNA_Network.png"):
+    """Plot the networkx graph with edge width proportional to the count (weight)."""
+    fig, ax = plt.subplots(figsize=(10, 8))
+    pos = nx.spring_layout(G, seed=0)
+    width = [d['count'] / 50 for _, _, d in G.edges(data=True)]
+    nx.draw_networkx_nodes(G, pos, ax=ax)
+    nx.draw_networkx_edges(G, pos, width=width, ax=ax, alpha=0.75)
+    nx.draw_networkx_labels(G, pos, {v: v for v in G.nodes}, ax=ax)
+    fig.savefig(out_file, dpi=600, bbox_inches='tight')
+    plt.close(fig)
 
-    G: 
-        Networkx graph object
 
-    """ 
-
-    #Plot the Graph if flag is set
-    
-    fig, ax = plt.subplots(figsize=(10,8))
-    pos = nx.spring_layout(G)
-
-    count = [i['count']/50 for i in dict(G.edges).values()]
-    labels = [i for i in dict(G.nodes).keys()]
-    labels = {i:i for i in dict(G.nodes).keys()}
-
-    nx.draw_networkx_nodes(G, pos, ax = ax, labels=True)
-    nx.draw_networkx_edges(G, pos, width=count, ax=ax, alpha=0.75)
-    _ = nx.draw_networkx_labels(G, pos, labels, ax=ax)
-
-    fig.savefig("CuNA_Network.png", dpi=600, bbox_inches='tight')
-
-def get_communities(G,verbose=0):
-
-    """
-    Compute the rank of each node in the graph by computing an average of different centrality 
-    measures such as degree, betweenness, information, voterank, and eigenvector. 
-
-    Parameters:
-
-    -----------
-
-    G: 
-        Networkx graph object 
-
-    verbose:
-        Verbose flag for printing intermediate results in stdout
-
-    Parameters:
-
-    -----------
-
-    comm_df:
-        A dataframe with communities. 
-        This might contain None in the fields as each community has its own size.
-    """
-    
-    #perform greedy modularity communities from networkx
+def get_communities(G, verbose=0):
+    """Greedy-modularity communities (weight = count).  Returns a DataFrame, one row per
+    community (padded with None)."""
     communities = community.greedy_modularity_communities(G, weight='count')
     if verbose == 1:
-         print("The CuNA network has " +  str(len(communities)) + " communities")
-    
-
-    modularity_dict = {}
-    # Loop through the list of communities, keeping track of the number 
-    for idx,comm in enumerate(communities): 
-        # Loop through each node in a community
-        for node in comm:
-            # Create an entry in the dictionary for the node and store the value they belong to
-            modularity_dict[node] = idx 
-
-    community_dicts = {}
-    partitions = []
-    for i,c in enumerate(communities): # Loop through the list of communities
-        #Filter out modularity classes with 2 or fewer nodes
-        #if len(c) > 2: # 
-        # Print out the classes and their members
-        community_dicts[i] = list(c)
-        partitions.append(list(c))
-        if verbose == 1:
-            print('Community '+str(i)+':', list(c)) 
-            print('\n')
-
-    index_vals = ['Community'+str(i) for i in range(0,len(community_dicts.keys()))]
+        print("The CuNA network has " + str(len(communities)) + " communities")
+    community_dicts = {i: sorted(c) for i, c in enumerate(communities)}
     comm_df = pd.DataFrame.from_dict(community_dicts, orient='index')
-    comm_df.index = index_vals
-
+    comm_df.index = ['Community' + str(i) for i in community_dicts]
     return comm_df
-    
-    
+
+
+def _eigvec(H):
+    """Leading eigenvector of the weighted adjacency matrix (dense; works for any size)."""
+    nodes = list(H.nodes)
+    A = nx.to_numpy_array(H, nodelist=nodes, weight='count')
+    w, V = np.linalg.eigh(A)
+    v = np.abs(V[:, -1])
+    return dict(zip(nodes, v / np.linalg.norm(v)))
+
+
+def _per_component(G, fn):
+    out = {}
+    for comp in nx.connected_components(G):
+        H = G.subgraph(comp)
+        if len(H) == 1:
+            out.update({v: 0.0 for v in H})
+        else:
+            out.update(fn(H))
+    return out
+
 
 def rank_nodes(G, nodes, verbose=0):
-
     """
-    Compute the rank of each node in the graph by computing an average of different centrality 
-    measures such as degree, betweenness, information, voterank, and eigenvector. 
-
-    Parameters:
-    
-    -----------
-
-    G: 
-        Networkx graph object 
-
-    nodes: 
-        List of nodes in the graph G
-
-    verbose:
-        verbose flag to print the intermediate output to stdout
-
-    Returns:
-    
-    -----------
-
-    rankings: 
-                A dataframe with nodes and their respective ranks in the graph G
+    Rank nodes by the mean of their ranks under degree, betweenness, eigenvector,
+    information (current-flow closeness) centrality and VoteRank.
+    v0.1 crashed on disconnected graphs (current-flow closeness / eigenvector centrality
+    require a connected graph), used a node list from the last p-value cutoff, and returned
+    the table unsorted.  Component-wise centralities are used here.
     """
+    nodes = list(G.nodes)
+    degree_dict = dict(G.degree(nodes))
+    betweenness_dict = nx.betweenness_centrality(G, weight='count')
+    eigenvector_dict = _per_component(G, _eigvec)
+    info_dict = _per_component(G, lambda H: nx.current_flow_closeness_centrality(H, weight='count'))
+    voterank_list = nx.voterank(G)
 
-    #defining dictionary with nodes in keys. 
-    signodes = {key: None for key in nodes}
-
-    # degree
-    degree_dict = dict(G.degree(G.nodes()))
-    # betweenness centrality 
-    betweenness_dict = nx.betweenness_centrality(G, weight='count') 
-    # eigenvector centrality
-    eigenvector_dict = nx.eigenvector_centrality(G, weight='count', max_iter=1000) 
-    # voterank 
-    voterank_dict = nx.voterank(G)
-    # information centrality
-    info_dict = nx.current_flow_closeness_centrality(G, weight='count')
-
-    # Assign each to an attribute in your network
-    nx.set_node_attributes(G, degree_dict, 'degree')
-    nx.set_node_attributes(G, betweenness_dict, 'betweenness')
-    nx.set_node_attributes(G, eigenvector_dict, 'eigenvector')
-    nx.set_node_attributes(G, voterank_dict, 'voterank')
-    nx.set_node_attributes(G, info_dict, 'information')
-
-    #sort by the centrality measures
-    sorted_degree = sorted(degree_dict.items(), key=itemgetter(1), reverse=True)
-    sorted_betweenness = sorted(betweenness_dict.items(), key=itemgetter(1), reverse=True)
-    sorted_eigenvec = sorted(eigenvector_dict.items(), key=itemgetter(1), reverse=True)
-    sorted_info = sorted(info_dict.items(), key=itemgetter(1), reverse=True)
-
-    #populate dictionary by appending importance of each node
-    for i,d in enumerate(sorted_degree):
-        signodes[d[0]] = [i+1]
-    for i,tb in enumerate(sorted_betweenness):
-        signodes[tb[0]].append(i+1)
-    for i,tb in enumerate(sorted_eigenvec):
-        signodes[tb[0]].append(i+1)
-    for i,tb in enumerate(sorted_info):
-        signodes[tb[0]].append(i+1)
-    for i,tb in enumerate(voterank_dict):
-        signodes[tb].append(i+1)
-    print(signodes)
-    #dictionary containing nodes as keys and rank as value
-    rank_nodes = {key:None for key in nodes}
-    for k,v in signodes.items():
-        rank_nodes[k] = np.mean(v)
-
-    rankings = pd.DataFrame(rank_nodes.items(), columns=['Node','Score'])
-    rankings.sort_values(by=['Score'], ascending=True, inplace=False)
-
+    ranks = {v: [] for v in nodes}
+    for d in (degree_dict, betweenness_dict, eigenvector_dict, info_dict):
+        for i, (v, _) in enumerate(sorted(d.items(), key=itemgetter(1), reverse=True)):
+            ranks[v].append(i + 1)
+    vr = {v: i + 1 for i, v in enumerate(voterank_list)}
+    for v in nodes:
+        ranks[v].append(vr.get(v, len(nodes)))      # nodes not elected rank last
+    rankings = pd.DataFrame({'Node': nodes, 'Score': [np.mean(ranks[v]) for v in nodes]})
+    rankings = rankings.sort_values('Score', ascending=True).reset_index(drop=True)
     if verbose == 1:
         print("Top 5 nodes in the graph")
         print(rankings[:5])
-
     return rankings
-    
-   
