@@ -6,14 +6,12 @@ Statistic (identical to remics.cumulants for standardized features):
     k3(a,b,c)   = E[abc]
     k4(a,b,c,d) = E[abcd] - E[ab]E[cd] - E[ac]E[bd] - E[ad]E[bc]
 
-Remics tests each group against a column-permutation (full independence) null with 50
-permutations and a normal approximation.  That null is violated by any correlated pair,
-so for orders 3 and 4 it flags pairwise structure as "higher-order".  Here each group is
-tested against the beyond-pairwise null (cumulant = 0) with:
-    1. a Wald z from the influence function of the cumulant (scan of every tuple), and
-    2. a Gaussian-copula parametric bootstrap with the tuple's own correlation matrix
-       (confirmation of every tuple that passes the scan threshold).
-The Remics-style independence z (k * sqrt(n)) is reported alongside for comparison.
+Contents:
+    * permutation null (v0.1; tests full independence, not the cumulant),
+    * 'model' z: Gaussian-copula null SE from Isserlis' theorem, pooled simulated null,
+    * Pearson influence-function Wald z (stat='wald'; see remics.influence for the version
+      that is also valid for rank-INT features and for its resampling calibration),
+    * multiple-testing adjustment (BH, BY, Holm, Bonferroni).
 """
 import numpy as np
 import numba as nb
@@ -455,14 +453,40 @@ def gaussian_copula_null(Z, tuples, observed_k, order, B=1000, seed=1):
 def bh(p, m=None):
     """Benjamini-Hochberg q-values for the stored p-values out of m total tests.
     Valid when every untested/unstored p-value is larger than every stored one."""
+    return adjust(p, m, 'bh')
+
+
+def adjust(p, m=None, method='bh'):
+    """Multiple-testing adjusted p-values for the stored p-values out of m total tests.
+
+    method: 'bh'   Benjamini-Hochberg (FDR; independence or positive regression dependence),
+            'by'   Benjamini-Yekutieli (FDR under arbitrary dependence; BH x sum_{i<=m} 1/i),
+            'holm' Holm step-down (FWER), 'bonferroni' (FWER).
+    Truncated storage (only the p-values below p_store kept): Holm/Bonferroni values are exact;
+    BH/BY values below p_store (BH) or p_store * sum 1/i (BY) are exact and larger values may be
+    overstated (conservative), because the unstored tests can only lower a q-value to >= p_store."""
     p = np.asarray(p, float)
-    m = len(p) if m is None else m
+    m = len(p) if m is None else int(m)
     if len(p) == 0:
-        return p
-    o = np.argsort(p)
-    q = p[o] * m / np.arange(1, len(p) + 1)
-    q = np.minimum.accumulate(q[::-1])[::-1]
-    out = np.empty_like(q); out[o] = np.minimum(q, 1.0)
+        return p.copy()
+    if m < len(p):
+        raise ValueError('m must be at least the number of stored p-values')
+    o = np.argsort(p, kind='stable')
+    ps = p[o]
+    i = np.arange(1, len(p) + 1)
+    if method in ('bh', 'by'):
+        c = 1.0 if method == 'bh' else (np.log(m) + 0.5772156649015329 + 1 / (2 * m)
+                                       if m > 1e6 else np.sum(1.0 / np.arange(1, m + 1)))
+        q = ps * m * c / i
+        q = np.minimum.accumulate(q[::-1])[::-1]
+    elif method == 'holm':
+        q = np.maximum.accumulate(ps * (m - i + 1))
+    elif method == 'bonferroni':
+        q = ps * m
+    else:
+        raise ValueError("method must be 'bh', 'by', 'holm' or 'bonferroni'")
+    out = np.empty_like(q)
+    out[o] = np.minimum(q, 1.0)
     return out
 
 
@@ -593,8 +617,9 @@ def null_tail(Z, order, reps, panels=None, seed=0):
 
 def calibrated_p(z, tail, N):
     """Empirical two-sided p of |z| against the pooled null (lower grid edge: conservative)."""
-    i = np.clip(np.searchsorted(FINE, np.abs(np.asarray(z)), side='right') - 1, 0, len(FINE) - 1)
-    return (1.0 + tail[i]) / (N + 1.0)
+    z = np.asarray(z, dtype=float)
+    i = np.clip(np.searchsorted(FINE, np.abs(z), side='right') - 1, 0, len(FINE) - 1)
+    return np.where(np.isfinite(z), (1.0 + tail[i]) / (N + 1.0), 1.0)   # NaN z: P = 1, not the floor
 
 
 def z_for_p(p, tail, N):
