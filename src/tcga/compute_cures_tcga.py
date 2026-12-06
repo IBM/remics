@@ -2,8 +2,10 @@ import pandas as pd
 import numpy as np 
 import os, sys, time 
 import copy 
-sys.path.append('/dccstor/boseukb/CuNA/Geno4SD')
-from geno4sd.topology.CuNA import cumulants, cuna, cures
+# this repository's remics (src/); the script previously imported the Geno4SD copy, whose
+# get_cures is v0.1 (in-sample metrics) and has the same 2-value return as here
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from remics import cumulants, cuna, cures
 
 import matplotlib.pyplot as plt 
 import seaborn as sns
@@ -83,7 +85,8 @@ def pval_iter_cures(cumulants_df, vec_df, integrated_df, outcome, pvalues, num_i
                                             full_df.iloc[:,1:], 
                                             outcome,
                                             cross_val=True,
-                                            verbose=1
+                                            verbose=1,
+                                            seed=i
                                             )
             
             print("Prediction with CuRES")
@@ -92,7 +95,8 @@ def pval_iter_cures(cumulants_df, vec_df, integrated_df, outcome, pvalues, num_i
                                             full_df.iloc[:,1:], 
                                             outcome,
                                             cross_val=True,
-                                            verbose=1
+                                            verbose=1,
+                                            seed=i
                                             )
             res_dict[i] = {
                         'Baseline F1': no_cures_res['f1'], 
@@ -129,13 +133,12 @@ def pval_cures(cumulants_df, vec_df, outcome, pvalues):
         filt_vec_df = vec_df[vec_df.k.isin(list(filt_cumulants_df['index']))]
         df = filt_vec_df.iloc[:,2:].T
 
-        _, res, _ , _ , _ = cures.get_cures(
-                                            df, 
-                                            outcome, 
-                                            verbose=1,               
-                                            fit_cures=True,
+        _, res = cures.get_cures(
+                                            df,
+                                            outcome,
+                                            verbose=1,
                                             multi_class=False,
-                                            get_distance=True
+                                            seed=0
                                             )
         
         if (res['f1'] + res['ROC AUC']) > f1:
@@ -155,13 +158,12 @@ def iter_cures(cumulants_df, vec_df, outcome, num_iters, best_pval):
         filt_vec_df = vec_df[vec_df.k.isin(list(filt_cumulants_df['index']))]
         df = filt_vec_df.iloc[:,2:].T
     
-        _, res, _ , _ , _  = cures.get_cures(
-                                            df, 
-                                            outcome, 
-                                            verbose=1,               
-                                            fit_cures=True,
+        _, res = cures.get_cures(
+                                            df,
+                                            outcome,
+                                            verbose=1,
                                             multi_class=False,
-                                            get_distance=True
+                                            seed=i
                                             )
         res_iters[i] = res
         
@@ -174,13 +176,12 @@ def baseline_cures(integrated_df, outcome, num_iters):
     beg_time = time.time()
     for i in range(0,num_iters): 
         
-        _, res, _ , _ , _  = cures.get_cures(
-                                            integrated_df.iloc[:, 1:], 
-                                            outcome, 
-                                            verbose=1,               
-                                            fit_cures=True,
+        _, res = cures.get_cures(
+                                            integrated_df.iloc[:, 1:],
+                                            outcome,
+                                            verbose=1,
                                             multi_class=False,
-                                            get_distance=True
+                                            seed=i
                                             )
         res_iters_baseline[i] = res
         
@@ -258,7 +259,7 @@ def main():
     print("****************")
     
     res_iters_df, p_val = pval_iter_cures(cumulants_df,
-                                vec_df, t
+                                vec_df,
                                 integrated_df, 
                                 outcome, 
                                 pval, 

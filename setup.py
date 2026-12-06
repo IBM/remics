@@ -9,7 +9,13 @@ setup(
     author='Aritra Bose',
     author_email='a.bose@ibm.com',
     url='https://github.com/IBM/remics/',  # Project URL
-    packages=find_packages(),  # Automatically find packages in your project
+    package_dir={'': 'src'},
+    packages=find_packages('src'),  # src layout: find_packages() at the root found nothing
+    package_data={'remics': ['cumulants.jl', 'julia-cumulants-readme.txt']},
+    install_requires=[
+        'numpy', 'pandas', 'scipy', 'numba', 'networkx', 'matplotlib', 'seaborn',
+        'scikit-learn', 'statsmodels',
+    ],
     classifiers=[
         'Programming Language :: Python :: 3',
         'License :: OSI Approved :: Apache Software License',  # Or your chosen license
