@@ -87,6 +87,43 @@ def _coef(mdl):
     return mdl.coef_
 
 
+def _decision(mdl, X):
+    """Linear predictor X @ coef + intercept as an [n, rows] array (rows as in _coef).
+    The intercept matters for out-of-fold scores: each fold's model has its own, and pooling
+    X @ coef alone shifts the folds against each other."""
+    d = np.asarray(mdl.decision_function(X), dtype=float)
+    return d[:, None] if d.ndim == 1 else d
+
+
+def _check_xy(df, y, n_splits):
+    """Feature matrix and labels as arrays, aligned and validated for (nested) stratified CV.
+    pheno given as a pandas Series is aligned to df's index when both carry the same labels."""
+    df = _drop_index(df)
+    if isinstance(y, pd.Series) and isinstance(df, pd.DataFrame) and not y.index.equals(df.index):
+        if len(y) == len(df) and set(y.index) == set(df.index):
+            y = y.reindex(df.index)
+    X = np.asarray(df, dtype=float)
+    y = np.asarray(y)
+    if X.ndim != 2 or len(X) != len(y):
+        raise ValueError(f'df has {len(X)} rows but pheno has {len(y)} labels')
+    if not np.isfinite(X).all():
+        raise ValueError('df contains NaN/inf; impute or drop them before computing CuReS')
+    if pd.isna(pd.Series(y)).any():
+        raise ValueError('pheno contains missing labels')
+    classes, counts = np.unique(y, return_counts=True)
+    if len(classes) < 2:
+        raise ValueError('pheno has a single class')
+    if n_splits and n_splits >= 2:
+        # outer stratified n_splits folds, then a stratified 3-fold search inside each training fold
+        need = max(n_splits, int(np.ceil(3 * n_splits / (n_splits - 1))))
+        small = {c: int(k) for c, k in zip(classes, counts) if k < need}
+        if small:
+            raise ValueError(f'classes {small} have fewer than {need} samples, too few for '
+                             f'{n_splits}-fold CV with a nested 3-fold search; lower cv/n_splits '
+                             'or merge rare classes')
+    return X, y
+
+
 def fit_model(x_tr, y_tr, seed=0, n_jobs=None):
     return _tune_fit(x_tr, y_tr, False, seed, n_jobs)
 
@@ -117,8 +154,7 @@ def cross_fit(df, y, multi_class=None, n_splits=5, seed=0, n_jobs=None):
     Returns (oof decision scores [n, n_coef_rows], oof class probabilities [n, n_classes],
     classes, list of per-fold best parameters)."""
     from sklearn.model_selection import StratifiedKFold
-    X = np.asarray(_drop_index(df), dtype=float)
-    y = np.asarray(y)
+    X, y = _check_xy(df, y, n_splits)
     classes = np.unique(y)
     if multi_class is None:
         multi_class = len(classes) > 2
@@ -132,7 +168,7 @@ def cross_fit(df, y, multi_class=None, n_splits=5, seed=0, n_jobs=None):
         mdl, best = _tune_fit(sc.transform(X[tr]), y[tr], multi_class, seed + f, n_jobs)
         assert (mdl.classes_ == classes).all()
         Xte = sc.transform(X[te])
-        score[te] = Xte @ _coef(mdl).T
+        score[te] = _decision(mdl, Xte)
         proba[te] = mdl.predict_proba(Xte)
         params.append(best)
     return score, proba, classes, params
@@ -141,7 +177,7 @@ def cross_fit(df, y, multi_class=None, n_splits=5, seed=0, n_jobs=None):
 def get_prediction(df, y, verbose=0, cross_val=False, multi_class=False, seed=0, n_jobs=None):
     """Held-out prediction of y from df: 5-fold out-of-fold (cross_val=True) or one seeded
     70/30 split."""
-    df = _drop_index(df)
+    df, y = _check_xy(df, y, 5 if cross_val else 0)
     if cross_val:
         _, proba, classes, _ = cross_fit(df, y, multi_class or None, seed=seed, n_jobs=n_jobs)
         res = _scores(y, proba, classes)
@@ -211,8 +247,10 @@ def get_cures(df, pheno, verbose=0, multi_class=False, cv=5, seed=0, n_jobs=None
 
     df: individuals x redescription-group vectors (e.g. vec_df.set_index('k').T); pheno: labels.
 
-    CuReS are the linear predictors X @ coef of a tuned logistic regression on the group
-    vectors.  v0.1 tuned, fitted and scored on the SAME individuals, so the reported F1/AUC were
+    CuReS are the linear predictors X @ coef + intercept of a tuned logistic regression on the
+    group vectors (v0.1 omitted the intercept, a constant shift for a single model).  pheno may
+    be a list, array or Series (a Series is aligned to df's index).  Raises ValueError for
+    NaN features, mismatched lengths or classes too small for the folds.  v0.1 tuned, fitted and scored on the SAME individuals, so the reported F1/AUC were
     in-sample (optimistic, ~1 when groups >> individuals) and the scores were fitted values.
     Now (cv >= 2) every individual's score and prediction comes from a model fitted on the other
     folds (scaling, hyper-parameter search and fit inside the fold), and the metrics are
@@ -223,14 +261,12 @@ def get_cures(df, pheno, verbose=0, multi_class=False, cv=5, seed=0, n_jobs=None
     are unsupervised); groups chosen with pheno must be re-selected inside each fold.
 
     Returns (cures [n, 1 or n_classes], res)."""
-    df = _drop_index(df)
-    X = np.asarray(df, dtype=float)
-    y = np.asarray(pheno)
+    X, y = _check_xy(df, pheno, cv)
     classes = np.unique(y)
     mc = multi_class or len(classes) > 2
     sc = StandardScaler().fit(X)
     model, best = _tune_fit(sc.transform(X), y, mc, seed, n_jobs)
-    full = sc.transform(X) @ _coef(model).T
+    full = _decision(model, sc.transform(X))
     in_sample = _scores(y, model.predict_proba(sc.transform(X)), model.classes_)
     if cv and cv >= 2:
         cures, proba, classes, params = cross_fit(X, y, mc, cv, seed, n_jobs)

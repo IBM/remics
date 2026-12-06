@@ -4,6 +4,7 @@ import sys
 
 import numpy as np
 import pandas as pd
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from remics import cures  # noqa: E402
@@ -57,3 +58,35 @@ def test_get_prediction_seeded():
     assert a == b
     r = cures.get_prediction(X, y, cross_val=True)
     assert 0.2 < r['ROC AUC'] < 0.8
+
+
+def test_oof_scores_include_intercept():
+    """Returned CuReS are the fold models' full linear predictors: sigmoid(score) = P(case)."""
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame(rng.standard_normal((100, 5)), columns=list('abcde'))
+    y = (X['a'] + rng.standard_normal(100) > 1.0).astype(int).values      # imbalanced
+    sc, res = cures.get_cures(X, y)
+    np.testing.assert_allclose(1 / (1 + np.exp(-sc[:, 0])), res['oof_proba'][:, 1], atol=1e-8)
+
+
+def test_pheno_series_aligned_to_index():
+    rng = np.random.default_rng(6)
+    X = pd.DataFrame(rng.standard_normal((80, 4)), index=[f's{i}' for i in range(80)])
+    y = pd.Series(np.repeat([0, 1], 40), index=X.index)
+    X.iloc[:, 0] += 2 * y.values
+    a = cures.get_cures(X, y)[1]['ROC AUC']
+    b = cures.get_cures(X, y.sample(frac=1, random_state=0))[1]['ROC AUC']   # shuffled labels
+    assert a == b and a > 0.8
+
+
+def test_clear_errors():
+    X, y = _null_data(n=40, p=4)
+    y = y.copy(); y[:3] = 2                       # a class with 3 samples
+    with pytest.raises(ValueError, match='too few'):
+        cures.get_cures(X, y)
+    X2, y2 = _null_data(n=40, p=4)
+    X2.iloc[0, 0] = np.nan
+    with pytest.raises(ValueError, match='NaN'):
+        cures.get_cures(X2, y2)
+    with pytest.raises(ValueError, match='labels'):
+        cures.get_cures(X2.iloc[1:].fillna(0), y2)
