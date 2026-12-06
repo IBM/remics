@@ -38,8 +38,11 @@ Fixes relative to v0.1 (values of the statistic are unchanged):
     missing='drop_samples' / 'drop_features'.
   * transform='int' applies a rank-based inverse normal transform (recommended for skewed,
     heavy-tailed omics; products of heavy-tailed features dominate higher-order cumulants).
-  * Julia path: undefined `denominator` (crash), hard-coded 50 permutations, JULIA_NUM_THREADS
-    never reaching Julia, and scratch files written into the package directory.
+  * Julia path: hard-coded 50 permutations, JULIA_NUM_THREADS never reaching Julia, scratch
+    files written into the package directory, and a zero-sd guard that compared the Base
+    function `denominator` to 0 (always false; the resulting NaN z were zeroed by fillna).
+  * null='gaussian': calibrate=<int> crashed (order-2 histogram on the wrong grid) and the
+    simulated null was always rank-INT'd, even for transform='zscore' (anti-conservative).
   * Removed the unused distutils import (removed from Python 3.12).
 """
 
@@ -103,9 +106,11 @@ def _order_results(dat, o, null, n_iter, p_store, bootstrap, calibrate, seed, ve
         return tup, k[keep], mn[keep], sd[keep], z[keep], P[keep], m, z[keep], {}
     # null == 'gaussian': model z, Var(k) under the Gaussian-copula null from Isserlis' theorem;
     # orders 3-4 calibrated against a simulated null (see engine.null_tail)
-    reps = (eg.auto_reps(m) if o >= 3 else 0) if calibrate == 'auto' else int(calibrate)
+    # order 2 always uses the exact t-test of r = 0: its null is independence, and a null simulated
+    # with the observed correlation would contain the tested effect
+    reps = 0 if o < 3 else (eg.auto_reps(m) if calibrate == 'auto' else int(calibrate))
     if reps > 0:
-        tail, N = eg.null_tail(dat, o, reps, seed=seed + 77)
+        tail, N = eg.null_tail(dat, o, reps, seed=seed + 77, transform=transform)
         zt = min(eg.z_for_p(p_store, tail, N), ss.norm.isf(min(p_store, 1) / 2)) if p_store < 1 else 0.0
         tup, k, z, _, m = eg.scan(dat, o, 2 * ss.norm.sf(zt) if p_store < 1 else 1.0, stat='model')
         P = eg.calibrated_p(z, tail, N)
@@ -185,8 +190,9 @@ def get_cumulants(feature_matrix,
     p_store        : keep only groups with P < p_store (1.0 keeps all).
     bootstrap      : null='gaussian': replace the analytic null sd by a Gaussian-copula Monte
                      Carlo sd (n_iter draws per kept group); a check, not needed for validity.
-    calibrate      : null='gaussian': simulated datasets for the empirical null ('auto': orders 3
-                     and 4, enough datasets for ~2e8 null groups, 1-1000; 0 = normal approximation).
+    calibrate      : null='gaussian': simulated datasets for the empirical null of orders 3 and 4
+                     ('auto': enough datasets for ~2e8 null groups, 1-1000; 0 = normal
+                     approximation).  Order 2 always uses the exact t-test of r = 0.
                      null='influence': 'gaussian' (default via 'auto'; pooled Gaussian-copula
                      null of T, nominal in all simulated nulls incl. t4 copulas), 'bootstrap'
                      (pooled bootstrap-t; assumption-free but ~2-3x conservative at P = 1e-3)

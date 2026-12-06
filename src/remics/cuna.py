@@ -19,7 +19,7 @@ from operator import itemgetter
 
 import networkx as nx
 from networkx.algorithms import community
-import os, time
+import os, time, warnings
 
 
 def _incidence(groups):
@@ -76,7 +76,11 @@ def get_network(rdscr_df, plot_flag, pvalues, community_flag=1, verbose=0,
         Column used for the cutoffs ('P' as in v0.1, or 'Q' for BH q-values).
     stable:
         'all' keeps edges present at every cutoff (the documented behaviour; v0.1 code took
-        the union); 'any' keeps the union.
+        the union); 'any' keeps the union.  A cutoff that no group passes is skipped with a
+        warning instead of emptying the 'all' network: calibrated P-values have a floor of
+        ~1/(number of simulated null groups), so a strict cutoff can be unreachable.
+        Edge weights are the counts at the strictest cutoff that has the edge (cutoffs are
+        sorted, so their order in `pvalues` does not matter).
     out_file:
         Optional CSV path for the edge list (v0.1 always wrote final_network.csv to the cwd).
 
@@ -86,30 +90,36 @@ def get_network(rdscr_df, plot_flag, pvalues, community_flag=1, verbose=0,
     """
     df = rdscr_df.dropna().copy()
     key = df.columns[0]
-    per_cut = []
-    for p_i in pvalues:
+    per_cut, used = [], []
+    for p_i in sorted(pvalues, reverse=True):
         filt = df.loc[(df['Z'].astype(float).abs() > z_min) & (df[p_col].astype(float) < p_i)]
         groups = [g.split('&') for g in filt[key] if '&' in g]
         if verbose == 1:
             print(f'---- cutoff {p_i}: {len(groups)} significant groups')
         if not groups:
-            per_cut.append(pd.DataFrame(columns=['v1', 'v2', 'pval', 'count']))
+            pmin = df.loc[df[key].str.contains('&', regex=False), p_col].astype(float).min()
+            warnings.warn(f'CuNA: no group has |Z| > {z_min} and {p_col} < {p_i:g} (smallest '
+                          f'{p_col} = {pmin:.3g}); this cutoff is ignored', stacklevel=2)
             continue
         e = _sig_pairs(groups, fisher_p)
         if verbose == 1:
             print(f'     {len(e)} interactions among {len(set(e.v1) | set(e.v2))} features')
         per_cut.append(e)
+        used.append(p_i)
 
+    empty = pd.DataFrame(columns=['v1', 'v2', 'pval', 'count'])
     if out_file is not None:
-        pd.concat([e.assign(cutoff=c) for e, c in zip(per_cut, pvalues)]).to_csv(out_file)
+        (pd.concat([e.assign(cutoff=c) for e, c in zip(per_cut, used)]) if per_cut
+         else empty.assign(cutoff=[])).to_csv(out_file)
     ekey = lambda e: set(zip(e.v1, e.v2))
     if stable == 'all':
         keep = set.intersection(*[ekey(e) for e in per_cut]) if per_cut else set()
     else:
         keep = set.union(*[ekey(e) for e in per_cut]) if per_cut else set()
     # weight = count at the strictest cutoff where the edge is present
-    strict = pd.concat(per_cut[::-1]).drop_duplicates(['v1', 'v2'])
-    graph_interactions = strict[[k in keep for k in zip(strict.v1, strict.v2)]].reset_index(drop=True)
+    strict = pd.concat(per_cut[::-1]).drop_duplicates(['v1', 'v2']) if per_cut else empty
+    mask = np.array([k in keep for k in zip(strict.v1, strict.v2)], dtype=bool)
+    graph_interactions = strict.loc[mask].reset_index(drop=True)
     nodes = pd.unique(graph_interactions[['v1', 'v2']].values.ravel('K'))
     if verbose == 1:
         print(f'stable network: {len(graph_interactions)} edges, {len(nodes)} nodes')

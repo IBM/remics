@@ -45,8 +45,10 @@ def _corr_z(r, n):
     return np.sign(t) * ss.norm.isf(np.clip(ss.t.sf(np.abs(t), n - 2), 1e-300, 1))
 
 
-def scan_order2(Z, p_keep, stat='model'):
-    """All pairs. 'model': exact t-test of r = 0; 'wald': influence-function SE."""
+def scan_order2(Z, p_keep, stat='model', edges=None):
+    """All pairs. 'model': exact t-test of r = 0; 'wald': influence-function SE.
+    The |z| histogram is on `edges` (ZBINS by default), like the order-3/4 scans."""
+    E = ZBINS if edges is None else np.asarray(edges, dtype=np.float64)
     n, p = Z.shape
     R = Z.T @ Z / n
     if stat == 'model':
@@ -54,7 +56,7 @@ def scan_order2(Z, p_keep, stat='model'):
         k = R[iu]; z = _corr_z(k, n)
         pw = 2 * ss.norm.sf(np.abs(z))
         keep = pw < p_keep if p_keep < 1 else np.ones(len(pw), bool)
-        return np.stack(iu, 1)[keep].astype(np.int32), k[keep], z[keep], _hist_np(np.abs(z)), len(k)
+        return np.stack(iu, 1)[keep].astype(np.int32), k[keep], z[keep], np.histogram(np.abs(z), bins=E)[0], len(k)
     Z2 = Z * Z
     A = Z2.T @ Z2 / n                      # E[a^2 b^2]
     B = (Z2 * Z).T @ Z / n                 # E[a^3 b]
@@ -66,7 +68,7 @@ def scan_order2(Z, p_keep, stat='model'):
     pw = 2 * ss.norm.sf(np.abs(z))
     keep = pw < p_keep if p_keep < 1 else np.ones(len(pw), bool)
     tup = np.stack(iu, 1)[keep].astype(np.int32)
-    hist = _hist_np(np.abs(z))
+    hist = np.histogram(np.abs(z), bins=E)[0]
     return tup, k[keep], z[keep], hist, len(k)
 
 
@@ -288,7 +290,7 @@ def scan(Z, order, p_keep, stat='model', edges=None):
     st = 1 if stat == 'model' else 0
     E = ZBINS if edges is None else np.asarray(edges, dtype=np.float64)
     if order == 2:
-        return scan_order2(Z, p_keep, stat)
+        return scan_order2(Z, p_keep, stat, E)
     if p < order:
         return np.zeros((0, order), np.int32), np.zeros(0), np.zeros(0), np.zeros(len(E) - 1, np.int64), 0
     if p_keep >= 1:
@@ -591,8 +593,14 @@ def lex_tuples(p, order, idx):
 # by simulating Gaussian-copula datasets with the observed correlation matrix and pooling the
 # |z| of every group in the same family.
 
-def null_tail(Z, order, reps, panels=None, seed=0):
-    """Pooled null tail of the model |z|: returns (tail, N) with tail[i] = #{|z0| >= FINE[i]}."""
+def null_tail(Z, order, reps, panels=None, seed=0, transform='int'):
+    """Pooled null tail of the model |z|: returns (tail, N) with tail[i] = #{|z0| >= FINE[i]}.
+    Simulated datasets get the same transform as the data ('int': rank-INT, 'zscore':
+    standardize).  Rank-INT'ing the null of z-scored data bounds its tails and made the test
+    anti-conservative (FPR 0.08 at alpha = 0.05 for correlated Gaussian quartets, n = 300)."""
+    if transform not in ('int', 'zscore'):
+        raise ValueError("transform must be 'zscore' or 'int'")
+    tf = rank_int if transform == 'int' else standardize
     Z = np.ascontiguousarray(Z, dtype=np.float64)
     n, p = Z.shape
     panels = [np.arange(p)] if panels is None else [np.asarray(pc) for pc in panels if len(pc) >= order]
@@ -605,7 +613,7 @@ def null_tail(Z, order, reps, panels=None, seed=0):
     rng = np.random.default_rng(seed)
     H = np.zeros(len(FINE) - 1, np.int64); N = 0
     for r in range(reps):
-        G = rank_int(rng.standard_normal((n, p)) @ S.T)
+        G = tf(rng.standard_normal((n, p)) @ S.T)
         for pc in panels:
             if len(pc) < order:
                 continue
