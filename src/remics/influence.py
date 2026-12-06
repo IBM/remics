@@ -400,8 +400,8 @@ def latent_corr(Z, iters=4, N=20000, seed=0):
 
 
 def gaussian_tail(Z, order, reps, transform='int', seed=0, edges=None):
-    """Pooled null of |T| under a Gaussian copula with the observed correlation matrix and the
-    OBSERVED marginals: each simulated column is replaced by the observed values of that
+    """Pooled null of |T| under a Gaussian copula with the observed correlation matrix (identity
+    for order 2, whose null is independence) and the OBSERVED marginals: each simulated column is replaced by the observed values of that
     feature placed in the simulated rank order.  This reproduces ties (zero-inflated counts),
     which a continuous Gaussian null does not: with 60% zeros the continuous version rejected
     6x too often at P = 1e-3 (remics-audit/sim/ties_check.py).  With ties, the latent
@@ -410,7 +410,14 @@ def gaussian_tail(Z, order, reps, transform='int', seed=0, edges=None):
     n, p = Z.shape
     Zs = np.sort(Z, axis=0)
     tied = (np.diff(Zs, axis=0) < 1e-12).any()
-    R = latent_corr(Z, seed=seed + 1) if tied else np.corrcoef(Z.T)
+    if order == 2:
+        # H0 for a pair is independence (k2 = 0); simulating with the observed correlation
+        # would put the tested effect itself into the null (copy pairs with T = 18 got P = 0.01)
+        R = np.eye(p)
+    else:
+        # a Gaussian copula has k3 = k4 = 0 for every correlation matrix, so the observed
+        # (latent) correlation is the right nuisance for orders 3 and 4
+        R = latent_corr(Z, seed=seed + 1) if tied else np.corrcoef(Z.T)
     w, V = np.linalg.eigh(R)
     S = V * np.sqrt(np.clip(w, 0, None))
     cols = np.arange(p)[None, :]

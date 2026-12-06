@@ -197,3 +197,20 @@ def test_constant_feature_dropped():
     res, _ = cumulants.get_cumulants(df, order=3, null='influence', calibrate='normal',
                                      return_vectors=False)
     assert not any('k' in i.split('&') for i in res.index)
+
+
+def test_order2_gaussian_null_is_independence():
+    """Order 2: strongly correlated pairs must be significant (null = independence), and
+    the null must stay nominal for independent features."""
+    rng = np.random.default_rng(8)
+    n = 150
+    x = rng.standard_normal((n, 6))
+    x[:, 1] = x[:, 0] + 0.5 * rng.standard_normal(n)          # r ~ 0.9
+    Z = infl.transform_matrix(x, 'int')
+    tup, k, se, T, P, m, _ = infl.test_order(Z, 2, 'int', 'gaussian', 400, 1.0, seed=0)
+    d = {tuple(t): p for t, p in zip(map(tuple, tup), P)}
+    assert d[(0, 1)] < 1e-3
+    tail, N = infl.gaussian_tail(Z, 2, 400, 'int', seed=1)
+    # fraction of null |T| above 1.96 is ~5% (independence), not inflated by the planted pair
+    i = np.searchsorted(eg.FINE, 1.96)
+    assert 0.03 < tail[i] / N < 0.08
