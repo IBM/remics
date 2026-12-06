@@ -94,3 +94,25 @@ def test_cuna_all_cutoffs_unreachable_gives_empty_network():
 def test_setup_finds_package():
     from setuptools import find_packages
     assert 'remics' in find_packages(os.path.join(ROOT, 'src'))
+
+
+def test_copula_corr_recovers_latent_correlation_of_skewed_features():
+    """Pearson r of lognormal features understates the copula correlation the null must use."""
+    from remics import influence as infl
+    rng = np.random.default_rng(2)
+    L = np.linalg.cholesky(0.4 * np.eye(3) + 0.6)            # latent r = 0.6
+    Z = np.exp(1.5 * rng.standard_normal((4000, 3)) @ L.T)
+    Zs = eg.standardize(Z)
+    off = lambda R: R[np.triu_indices(3, 1)]
+    assert off(np.corrcoef(Zs.T)).mean() < 0.45               # attenuated Pearson r
+    np.testing.assert_allclose(off(infl.copula_corr(Zs)), 0.6, atol=0.03)
+
+
+def test_gaussian_null_zscore_warns(X):
+    with pytest.warns(UserWarning, match='Gaussian marginals'):
+        cumulants.get_cumulants(X, order=3, null='gaussian', transform='zscore', calibrate=2,
+                                return_vectors=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')            # no warning for the recommended settings
+        cumulants.get_cumulants(X, order=3, null='gaussian', transform='int', calibrate=2,
+                                return_vectors=False)

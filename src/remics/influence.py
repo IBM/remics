@@ -399,6 +399,18 @@ def latent_corr(Z, iters=4, N=20000, seed=0):
     return R_lat
 
 
+def copula_corr(Z, seed=0):
+    """Latent (Gaussian-copula) correlation of the columns of Z, for simulating a null.
+    Continuous data: correlation of the normal scores, consistent for any marginals (the
+    Pearson r of skewed features understates it, so a null simulated with it was less
+    correlated than the data).  Tied data: latent_corr, which also undoes the attenuation
+    from ties."""
+    Z = np.asarray(Z, dtype=np.float64)
+    if (np.diff(np.sort(Z, axis=0), axis=0) < 1e-12).any():
+        return latent_corr(Z, seed=seed)
+    return np.corrcoef(eg.rank_int(Z).T)
+
+
 def gaussian_tail(Z, order, reps, transform='int', seed=0, edges=None):
     """Pooled null of |T| under a Gaussian copula with the observed correlation matrix (identity
     for order 2, whose null is independence) and the OBSERVED marginals: each simulated column is replaced by the observed values of that
@@ -409,15 +421,14 @@ def gaussian_tail(Z, order, reps, transform='int', seed=0, edges=None):
     Z = np.ascontiguousarray(Z, dtype=np.float64)
     n, p = Z.shape
     Zs = np.sort(Z, axis=0)
-    tied = (np.diff(Zs, axis=0) < 1e-12).any()
     if order == 2:
         # H0 for a pair is independence (k2 = 0); simulating with the observed correlation
         # would put the tested effect itself into the null (copy pairs with T = 18 got P = 0.01)
         R = np.eye(p)
     else:
-        # a Gaussian copula has k3 = k4 = 0 for every correlation matrix, so the observed
-        # (latent) correlation is the right nuisance for orders 3 and 4
-        R = latent_corr(Z, seed=seed + 1) if tied else np.corrcoef(Z.T)
+        # the nuisance for orders 3 and 4 is the LATENT (copula) correlation; with the Pearson r
+        # of z-scored lognormal features transform='zscore' rejected 1.5-1.8x too often at 0.05
+        R = copula_corr(Z, seed=seed + 1)
     w, V = np.linalg.eigh(R)
     S = V * np.sqrt(np.clip(w, 0, None))
     cols = np.arange(p)[None, :]

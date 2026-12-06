@@ -53,7 +53,7 @@ __maintainer__ = "Aritra Bose"
 __email__ = "a.bose@ibm.com"
 __status__ = "Development"
 
-import os, math, subprocess, tempfile
+import os, math, subprocess, tempfile, warnings
 from itertools import combinations
 import numpy as np
 import pandas as pd
@@ -253,6 +253,11 @@ def get_cumulants(feature_matrix,
         raise ValueError("transform must be 'zscore' or 'int'")
     dat = np.ascontiguousarray(dat, dtype=np.float64)
     n, p = dat.shape
+    if null == 'gaussian' and transform == 'zscore':
+        warnings.warn("null='gaussian' with transform='zscore' assumes Gaussian marginals and rejects "
+                      "for skewed or heavy-tailed features without any higher-order structure (FPR "
+                      "~0.5 at 0.05 for lognormal data); use null='influence' (default) or "
+                      "transform='int'", UserWarning, stacklevel=2)
     if null in ('gaussian', 'influence') and transform == 'zscore':
         dat = eg.standardize(dat)   # unit variance (ddof=0), as the analytic null variance assumes
 

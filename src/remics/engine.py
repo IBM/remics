@@ -597,7 +597,13 @@ def null_tail(Z, order, reps, panels=None, seed=0, transform='int'):
     """Pooled null tail of the model |z|: returns (tail, N) with tail[i] = #{|z0| >= FINE[i]}.
     Simulated datasets get the same transform as the data ('int': rank-INT, 'zscore':
     standardize).  Rank-INT'ing the null of z-scored data bounds its tails and made the test
-    anti-conservative (FPR 0.08 at alpha = 0.05 for correlated Gaussian quartets, n = 300)."""
+    anti-conservative (FPR 0.08 at alpha = 0.05 for correlated Gaussian quartets, n = 300).
+
+    With transform='zscore' this null has Gaussian marginals, i.e. it tests joint normality:
+    for skewed features it rejects almost everything (FPR 0.5 at 0.05, lognormal, n = 150).
+    Keeping the observed marginals instead fixes that but makes the non-studentized model z
+    anti-conservative for Gaussian data (order 3: 0.068), so it is not done here; use
+    null='influence' (studentized; calibrated for skewed z-scored data) or transform='int'."""
     if transform not in ('int', 'zscore'):
         raise ValueError("transform must be 'zscore' or 'int'")
     tf = rank_int if transform == 'int' else standardize
